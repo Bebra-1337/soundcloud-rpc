@@ -1,7 +1,9 @@
 #include "drm/DrmDecoder.h"
 
+#include "drm/DrmStream.h"
 #include "drm/WidevineCdm.h"
 
+#include <QDebug>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QHash>
@@ -102,6 +104,7 @@ struct ParsedPlaylist {
     QByteArray pssh;
     QUrl init;
     QList<QUrl> segments;
+    double durationSeconds = 0.0;  // sum of EXTINF (fallback total length if the sample table can't be read)
 };
 
 bool parsePlaylist(const QByteArray &body, const QUrl &base, ParsedPlaylist *out, QString *error)
@@ -124,6 +127,11 @@ bool parsePlaylist(const QByteArray &body, const QUrl &base, ParsedPlaylist *out
                 expectingVariant = true;
                 variantBandwidth = attrs.value(QStringLiteral("BANDWIDTH")).toLongLong();
                 out->master = true;
+            } else if (line.startsWith(QLatin1StringView("#EXTINF:"))) {
+                bool ok = false;
+                const double seconds = line.mid(8).section(QLatin1Char(','), 0, 0).trimmed().toDouble(&ok);
+                if (ok)
+                    out->durationSeconds += seconds;
             } else if (line.startsWith(QLatin1StringView("#EXT-X-KEY:"))
                        || line.startsWith(QLatin1StringView("#EXT-X-SESSION-KEY:"))) {
                 const auto attrs = parseAttributes(line.mid(line.indexOf(QLatin1Char(':')) + 1));
@@ -157,38 +165,90 @@ bool parsePlaylist(const QByteArray &body, const QUrl &base, ParsedPlaylist *out
     return true;
 }
 
-QByteArray wavFromPcm(const QByteArray &pcm, int rate, int channels)
+// Counts the samples in one fMP4 media segment. SoundCloud's HLS pieces begin with a moof box
+// (sometimes after styp/sidx); every trun box holds its track fragment's sample count and each AAC
+// access unit decodes to the same number of PCM frames, so reading the first 64 KB of every segment
+// gives the exact PCM size before anything is decoded.
+bool sampleCountFromMoof(const QByteArray &data, qint64 *samples)
 {
-    if (rate <= 0 || channels <= 0 || pcm.isEmpty())
-        return {};
-    const qint64 dataSize = pcm.size();
-    if (dataSize > qint64(0xffffffffu) - 36)
-        return {};
-    QByteArray wav;
-    wav.reserve(int(dataSize) + 44);
-    auto u16 = [&wav](quint16 v) {
-        const char b[2] = {char(v), char(v >> 8)};
-        wav.append(b, 2);
+    const auto u32 = [&data](qint64 at) -> quint32 {
+        const auto *p = reinterpret_cast<const uchar *>(data.constData() + at);
+        return quint32(p[0]) << 24 | quint32(p[1]) << 16 | quint32(p[2]) << 8 | quint32(p[3]);
     };
-    auto u32 = [&wav](quint32 v) {
-        const char b[4] = {char(v), char(v >> 8), char(v >> 16), char(v >> 24)};
-        wav.append(b, 4);
+    const auto u64 = [&data, &u32](qint64 at) -> quint64 {
+        return quint64(u32(at)) << 32 | quint64(u32(at + 4));
     };
-    wav.append("RIFF");
-    u32(quint32(36 + dataSize));
-    wav.append("WAVE");
-    wav.append("fmt ");
-    u32(16);
-    u16(1);  // PCM
-    u16(quint16(channels));
-    u32(quint32(rate));
-    u32(quint32(rate * channels * 2));
-    u16(quint16(channels * 2));
-    u16(16);
-    wav.append("data");
-    u32(quint32(dataSize));
-    wav.append(pcm);
-    return wav;
+    // Iterates the boxes in [from, to); false when a box does not fit (a truncated download).
+    auto boxes = [&](qint64 from, qint64 to, auto &&fn) -> bool {
+        qint64 pos = from;
+        while (pos + 8 <= to) {
+            quint64 size = u32(pos);
+            const QByteArray type = data.mid(int(pos + 4), 4);
+            qint64 header = 8;
+            if (size == 1) {
+                if (pos + 16 > to)
+                    return false;
+                size = u64(pos + 8);
+                header = 16;
+            } else if (size == 0) {
+                size = quint64(to - pos);
+            }
+            if (size < quint64(header) || qint64(size) > to - pos)
+                return false;
+            if (!fn(type, pos + header, qint64(size) - header))
+                return false;
+            pos += qint64(size);
+        }
+        return true;
+    };
+
+    const qint64 end = data.size();
+    qint64 pos = 0;
+    qint64 total = 0;
+    bool found = false;
+    while (pos + 8 <= end) {
+        quint64 size = u32(pos);
+        const QByteArray type = data.mid(int(pos + 4), 4);
+        qint64 header = 8;
+        if (size == 1) {
+            if (pos + 16 > end)
+                return false;
+            size = u64(pos + 8);
+            header = 16;
+        } else if (size == 0) {
+            size = quint64(end - pos);
+        }
+        if (size < quint64(header) || qint64(size) > end - pos) {
+            if (type == "moof")
+                return false;
+            break;  // a partial mdat after the moof is fine, the sample tables are before it
+        }
+        if (type == "moof") {
+            found = true;
+            const qint64 moofPayload = pos + header;
+            const qint64 moofLength = qint64(size) - header;
+            if (!boxes(moofPayload, moofPayload + moofLength,
+                       [&](const QByteArray &t1, qint64 p1, qint64 l1) {
+                           if (t1 != "traf")
+                               return true;
+                           return boxes(p1, p1 + l1, [&](const QByteArray &t2, qint64 p2, qint64 l2) {
+                               if (t2 == "trun") {
+                                   if (l2 < 8)
+                                       return false;
+                                   total += qint64(u32(p2 + 4));
+                               }
+                               return true;
+                           });
+                       }))
+                return false;
+            break;  // one moof per segment
+        }
+        pos += qint64(size);
+    }
+    if (!found || total <= 0)
+        return false;
+    *samples = total;
+    return true;
 }
 
 struct MemReader {
@@ -292,7 +352,10 @@ struct AudioDecoder {
     AVPacket *pkt = nullptr;
     AVPacket *clearPkt = nullptr;
     AVFrame *frame = nullptr;
-    QByteArray pcm;
+    // called once, when the first decoded frame reveals the format; creates the output stream
+    std::function<bool(int rate, int channels, int frameSamples, QString *error)> onFormat;
+    // called with each block of 16-bit PCM, as it is decoded
+    std::function<void(const QByteArray &)> onPcm;
     int rate = 0;
     int channels = 0;
 
@@ -356,6 +419,8 @@ struct AudioDecoder {
                 *error = QStringLiteral("cannot convert the decoded audio");
                 return false;
             }
+            if (onFormat && !onFormat(rate, channels, f->nb_samples, error))
+                return false;
         }
         const int outCount = int(av_rescale_rnd(swr_get_delay(swr, rate) + f->nb_samples, rate, f->sample_rate,
                                                 AV_ROUND_UP));
@@ -371,7 +436,8 @@ struct AudioDecoder {
             return false;
         }
         out.resize(qsizetype(converted) * channels * 2);
-        pcm.append(out);
+        if (onPcm)
+            onPcm(out);
         return true;
     }
 
@@ -432,7 +498,8 @@ struct AudioDecoder {
                 if (converted <= 0)
                     break;
                 out.resize(qsizetype(converted) * channels * 2);
-                pcm.append(out);
+                if (onPcm)
+                    onPcm(out);
             }
         }
         return true;
@@ -459,20 +526,24 @@ public:
     bool quit = false;
 
     // worker thread only
+    DrmDecoder *owner = nullptr;
     QNetworkAccessManager *net = nullptr;
     WidevineCdm cdm;
     bool cdmTried = false;
     bool cdmOk = false;
     QString cdmError;
+    std::shared_ptr<DrmStream> currentStream;
 
-    void run(DrmDecoder *owner);
+    void run(DrmDecoder *decoder);
     bool ensureCdm(QString *error);
     QByteArray fetch(const QUrl &url, const std::shared_ptr<JobState> &job, QString *error);
     QByteArray fetchLicense(const QByteArray &challenge, const QString &token,
                             const std::shared_ptr<JobState> &job, QString *error);
+    bool countSamples(const QList<QUrl> &segments, const std::shared_ptr<JobState> &job, qint64 *total,
+                      QString *error);
     bool decodeSegment(const QByteArray &init, const QByteArray &segment, AudioDecoder &audio,
                        const std::shared_ptr<JobState> &job, QString *error);
-    bool decode(const std::shared_ptr<JobState> &job, QByteArray *wav, QString *error);
+    bool decode(const std::shared_ptr<JobState> &job, QString *error);
 };
 
 DrmDecoder::DrmDecoder(QString cdmPath, QObject *parent) : QThread(parent), d(std::make_unique<Private>(std::move(cdmPath)))
@@ -530,8 +601,9 @@ void DrmDecoder::run()
     d->run(this);
 }
 
-void DrmDecoder::Private::run(DrmDecoder *owner)
+void DrmDecoder::Private::run(DrmDecoder *decoder)
 {
+    owner = decoder;
     net = new QNetworkAccessManager;
     for (;;) {
         std::shared_ptr<JobState> job;
@@ -544,27 +616,35 @@ void DrmDecoder::Private::run(DrmDecoder *owner)
             job = jobs.takeFirst();
             running = job;
         }
-        QByteArray wav;
+        currentStream.reset();
         QString error;
-        const bool ok = decode(job, &wav, &error);
+        const bool ok = decode(job, &error);
         const bool cancelled = job->cancel.load();
+        std::shared_ptr<DrmStream> stream = std::move(currentStream);
+        currentStream.reset();
         {
             QMutexLocker lock(&mutex);
             if (running == job)
                 running.reset();
         }
-        if (cancelled)
+        if (cancelled) {
+            if (stream)
+                stream->abort(QStringLiteral("cancelled"));
             continue;
-        if (ok) {
-            if (owner->onDecoded)
-                owner->onDecoded(job->job.generation, wav);
+        }
+        if (ok && stream) {
+            stream->finish();
         } else {
+            const QString message = error.isEmpty() ? QStringLiteral("the stream decoded to no audio") : error;
+            if (stream)
+                stream->abort(message);
             if (owner->onFailed)
-                owner->onFailed(job->job.generation, error);
+                owner->onFailed(job->job.generation, message);
         }
     }
     delete net;
     net = nullptr;
+    owner = nullptr;
     cdm.close();  // the CDM must be torn down on the thread that opened it
 }
 
@@ -673,6 +753,89 @@ QByteArray DrmDecoder::Private::fetchLicense(const QByteArray &challenge, const 
     return data;
 }
 
+bool DrmDecoder::Private::countSamples(const QList<QUrl> &segments, const std::shared_ptr<JobState> &job,
+                                       qint64 *total, QString *error)
+{
+    if (segments.isEmpty())
+        return false;
+    if (!net)
+        net = new QNetworkAccessManager;
+    struct Pending {
+        QNetworkReply *reply = nullptr;
+        QByteArray data;
+        bool failed = false;
+        QString error;
+    };
+    QList<Pending> pending;
+    pending.reserve(segments.size());
+    for (const QUrl &url : segments) {
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, QByteArray(kUserAgent));
+        req.setRawHeader("Origin", "https://soundcloud.com");
+        req.setRawHeader("Referer", "https://soundcloud.com/");
+        req.setRawHeader("Range", "bytes=0-65535");
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(30000);
+        Pending p;
+        p.reply = net->get(req);
+        pending.append(p);
+    }
+    QEventLoop loop;
+    QTimer poll;
+    int remaining = pending.size();
+    for (int i = 0; i < pending.size(); ++i) {
+        QNetworkReply *reply = pending[i].reply;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, [&, i] {
+            QNetworkReply *r = pending[i].reply;
+            const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            pending[i].data = r->readAll();
+            if (r->error() != QNetworkReply::NoError || (status != 200 && status != 206)) {
+                pending[i].failed = true;
+                pending[i].error = status > 0 ? QStringLiteral("HTTP %1").arg(status) : r->errorString();
+            }
+            r->deleteLater();
+            if (--remaining == 0)
+                loop.quit();
+        });
+    }
+    poll.setInterval(100);
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (!job->cancel)
+            return;
+        for (const Pending &p : pending) {
+            if (p.reply && p.reply->isRunning())
+                p.reply->abort();
+        }
+    });
+    poll.start();
+    if (remaining > 0)
+        loop.exec();
+    poll.stop();
+    if (job->cancel)
+        return false;
+    for (const Pending &p : pending) {
+        if (p.failed) {
+            if (error && error->isEmpty())
+                *error = p.error;
+            return false;
+        }
+    }
+    qint64 sum = 0;
+    for (const Pending &p : pending) {
+        qint64 samples = 0;
+        if (!sampleCountFromMoof(p.data, &samples)) {
+            if (error && error->isEmpty())
+                *error = QStringLiteral("cannot read the segment's sample table");
+            return false;
+        }
+        sum += samples;
+    }
+    if (sum <= 0)
+        return false;
+    *total = sum;
+    return true;
+}
+
 bool DrmDecoder::Private::decodeSegment(const QByteArray &init, const QByteArray &segment, AudioDecoder &audio,
                                         const std::shared_ptr<JobState> &job, QString *error)
 {
@@ -755,7 +918,7 @@ bool DrmDecoder::Private::decodeSegment(const QByteArray &init, const QByteArray
     return true;
 }
 
-bool DrmDecoder::Private::decode(const std::shared_ptr<JobState> &job, QByteArray *wav, QString *error)
+bool DrmDecoder::Private::decode(const std::shared_ptr<JobState> &job, QString *error)
 {
     if (!ensureCdm(error))
         return false;
@@ -834,7 +997,51 @@ bool DrmDecoder::Private::decode(const std::shared_ptr<JobState> &job, QByteArra
             *error = QStringLiteral("the stream returned no init segment");
         return false;
     }
+
+    // Exact PCM size: sum the AAC access units in the segments' trun sample tables (small Range
+    // requests), so the WAV header handed to QMediaPlayer is final before the first byte plays.
+    qint64 totalSamples = 0;
+    if (!countSamples(playlist.segments, job, &totalSamples, error)) {
+        if (job->cancel)
+            return false;
+        qWarning() << "DRM stream: sample table unreadable, estimating from the playlist:" << *error;
+        totalSamples = 0;
+        error->clear();
+    }
+
     AudioDecoder audio;
+    audio.onFormat = [this, job, totalSamples, &playlist, &audio](int rate, int channels, int frameSamples,
+                                                                  QString *err) -> bool {
+        qint64 totalPcm = 0;
+        if (totalSamples > 0) {
+            totalPcm = totalSamples * qint64(frameSamples) * channels * 2;
+        } else {
+            const double seconds = playlist.durationSeconds > 0.0 ? playlist.durationSeconds : 0.0;
+            if (seconds <= 0.0) {
+                *err = QStringLiteral("the stream has no readable duration");
+                return false;
+            }
+            // EXTINF is often a little shorter than the decoded PCM (AAC frame rounding); the extra
+            // half second is padded with silence at the end, which is better than cutting frames off
+            totalPcm = (qint64(seconds * rate + 0.5) + qint64(rate) / 2) * channels * 2;
+        }
+        if (totalPcm <= 0 || totalPcm > qint64(0xffffffffu) - 36) {
+            *err = QStringLiteral("the stream is too long");
+            return false;
+        }
+        QByteArray header = DrmStream::wavHeader(rate, channels, totalPcm);
+        if (header.isEmpty()) {
+            *err = QStringLiteral("could not build the audio header");
+            return false;
+        }
+        auto stream = std::make_shared<DrmStream>(std::move(header), totalPcm);
+        currentStream = stream;
+        audio.onPcm = [stream](const QByteArray &chunk) { stream->append(chunk); };
+        if (owner->onStreamReady)
+            owner->onStreamReady(job->job.generation, stream);
+        return true;
+    };
+
     for (const QUrl &segmentUrl : std::as_const(playlist.segments)) {
         if (job->cancel)
             return false;
@@ -853,13 +1060,8 @@ bool DrmDecoder::Private::decode(const std::shared_ptr<JobState> &job, QByteArra
         return false;
     if (!audio.flush(error))
         return false;
-    if (audio.pcm.isEmpty()) {
+    if (!currentStream) {
         *error = QStringLiteral("the stream decoded to no audio");
-        return false;
-    }
-    *wav = wavFromPcm(audio.pcm, audio.rate, audio.channels);
-    if (wav->isEmpty()) {
-        *error = QStringLiteral("could not build the audio file");
         return false;
     }
     return true;

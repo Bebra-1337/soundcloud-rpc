@@ -34,6 +34,7 @@ qt_add_executable(soundcloud-rpc
     src/player/PlayerController.h src/player/PlayerController.cpp
     src/player/AudioAnalyser.h src/player/AudioAnalyser.cpp
     src/drm/DrmDecoder.h src/drm/DrmDecoder.cpp
+    src/drm/DrmStream.h src/drm/DrmStream.cpp
     src/drm/WidevineCdm.h src/drm/WidevineCdm.cpp
     src/drm/widevine/cdm_shim.cc
     src/integrations/DiscordIpc.h src/integrations/DiscordIpc.cpp

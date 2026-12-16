@@ -4,9 +4,10 @@
 #include "api/Entities.h"
 #include "api/SoundCloudApi.h"
 #include "drm/DrmDecoder.h"
+#include "drm/DrmStream.h"
 
 #include <QAudioOutput>
-#include <QBuffer>
+#include <QIODevice>
 #include <QDir>
 #include <QJsonDocument>
 #include <QFile>
@@ -104,8 +105,8 @@ PlayerController::PlayerController(SoundCloudApi *api, QObject *parent)
     // DRM-protected tracks are prepared natively (Widevine CDM + FFmpeg), never in a browser; the CDM
     // comes from the package that sets SOUNDCLOUD_RPC_WIDEVINE_CDM.
     m_drm = new DrmDecoder(qEnvironmentVariable("SOUNDCLOUD_RPC_WIDEVINE_CDM"), this);
-    m_drm->onDecoded = [this](quint64 gen, const QByteArray &wav) {
-        QMetaObject::invokeMethod(this, [this, gen, wav] { onDrmDecoded(gen, wav); }, Qt::QueuedConnection);
+    m_drm->onStreamReady = [this](quint64 gen, const std::shared_ptr<DrmStream> &stream) {
+        QMetaObject::invokeMethod(this, [this, gen, stream] { onDrmStreamReady(gen, stream); }, Qt::QueuedConnection);
     };
     m_drm->onFailed = [this](quint64 gen, const QString &error) {
         QMetaObject::invokeMethod(this, [this, gen, error] { onDrmFailed(gen, error); }, Qt::QueuedConnection);
@@ -170,8 +171,14 @@ PlayerController::PlayerController(SoundCloudApi *api, QObject *parent)
             break;
         case QMediaPlayer::LoadedMedia:
         case QMediaPlayer::BufferingMedia:
-        case QMediaPlayer::BufferedMedia:
-            if (m_resumeAt >= 0) {
+        case QMediaPlayer::BufferedMedia: {
+            // A DRM stream is still being probed and decoded while the player loads; only when it
+            // reports a filled buffer is the format probing over, so from then on reads must wait for
+            // the decoder instead of getting zeros, and a deferred seek can be applied.
+            const bool drmWaiting = m_drmSource && m_drmDevice && status != QMediaPlayer::BufferedMedia;
+            if (m_drmSource && m_drmDevice && status == QMediaPlayer::BufferedMedia)
+                m_drmDevice->setProbing(false);
+            if (!drmWaiting && m_resumeAt >= 0) {
                 const qint64 at = std::exchange(m_resumeAt, -1);
                 if (at > 0) {
                     m_player->setPosition(at);
@@ -185,6 +192,7 @@ PlayerController::PlayerController(SoundCloudApi *api, QObject *parent)
             if (status == QMediaPlayer::BufferedMedia)
                 setLoading(false);
             break;
+        }
         case QMediaPlayer::EndOfMedia:
             if (m_repeat == RepeatOne) {
                 m_player->setPosition(0);
@@ -201,6 +209,9 @@ PlayerController::PlayerController(SoundCloudApi *api, QObject *parent)
     });
     connect(m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error error, const QString &text) {
         if (error == QMediaPlayer::NoError || !m_hasSource)
+            return;
+        // an aborted DRM stream makes the backend fail too; the worker reports that failure itself
+        if (m_drmSource && m_drmStream && !m_drmStream->error().isEmpty())
             return;
         qWarning() << "playback error:" << error << text;
         if (m_retries < 1) {
@@ -221,6 +232,8 @@ PlayerController::PlayerController(SoundCloudApi *api, QObject *parent)
 
 PlayerController::~PlayerController()
 {
+    m_hasSource = false;
+    abortDrmStream();
     if (m_drm)
         m_drm->shutdown();
     m_player->stop();
@@ -229,14 +242,25 @@ PlayerController::~PlayerController()
     saveSession();
 }
 
+void PlayerController::abortDrmStream()
+{
+    if (m_drmStream)
+        m_drmStream->abort(QStringLiteral("stopped"));
+}
+
 void PlayerController::releaseDrmDevice()
 {
-    if (!m_drmDevice)
-        return;
-    // the player was pointed at something else first; QMediaPlayer does not take ownership of a source device.
-    // Deferred deletion keeps it alive for any request the backend still has in flight.
-    m_drmDevice->deleteLater();
-    m_drmDevice = nullptr;
+    // the player was pointed at something else first; QMediaPlayer does not take ownership of a source
+    // device. An aborted stream unblocks any read the backend still has in flight, and deferred deletion
+    // keeps the device alive until that read has returned.
+    if (m_drmStream)
+        m_drmStream->abort(QStringLiteral("stopped"));
+    if (m_drmDevice) {
+        m_drmDevice->deleteLater();
+        m_drmDevice = nullptr;
+    }
+    m_drmStream.reset();
+    m_drmSource = false;
 }
 
 void PlayerController::saveSession() const
@@ -310,11 +334,11 @@ void PlayerController::clearSession()
     if (m_drm)
         m_drm->cancelPending();
     m_drmPending = false;
-    m_drmSource = false;
     m_drmResumeAt = -1;
     m_hasSource = false;
     m_wantPlay = false;
     m_resumeAt = -1;
+    abortDrmStream();
     m_player->stop();
     m_player->setSource({});
     releaseDrmDevice();
@@ -531,13 +555,13 @@ void PlayerController::startCurrent()
     if (m_drm)
         m_drm->cancelPending();
     m_drmPending = false;
-    m_drmSource = false;
     m_drmResumeAt = -1;
     m_restored = false;
     m_retries = 0;
     m_reported = false;
     m_resumeAt = -1;
     m_hasSource = false;
+    abortDrmStream();
     m_player->stop();
     m_player->setSource({});
     releaseDrmDevice();
@@ -623,11 +647,11 @@ void PlayerController::resolveAndPlay(qint64 resumeAt, bool fresh)
                     emit message(tr("SoundCloud returned no license for this track"));
                     return;
                 }
-                // the decoded WAV replaces whatever the player had
+                // the decoded stream replaces whatever the player had
                 m_hasSource = false;
+                abortDrmStream();
                 m_player->setSource({});
                 releaseDrmDevice();
-                m_drmSource = false;
                 m_resumeAt = -1;
                 startDrm(quint64(gen), url, licenseToken, resumeAt);
                 return;
@@ -635,9 +659,9 @@ void PlayerController::resolveAndPlay(qint64 resumeAt, bool fresh)
             // setSource() stops the old source first, and that stop reports LoadedMedia, which would spend
             // m_resumeAt on the old source (the new one then started at 0 after a long pause or an error)
             m_hasSource = false;
+            abortDrmStream();
             m_player->setSource({});
             releaseDrmDevice();
-            m_drmSource = false;
             m_drmPending = false;
             m_resumeAt = resumeAt;
             m_hasSource = true;
@@ -695,29 +719,31 @@ void PlayerController::startDrm(quint64 generation, const QString &manifestUrl, 
     m_drm->submit(job);
 }
 
-void PlayerController::onDrmDecoded(quint64 generation, const QByteArray &wav)
+void PlayerController::onDrmStreamReady(quint64 generation, const std::shared_ptr<DrmStream> &stream)
 {
-    if (generation != quint64(m_generation))
-        return;
-    m_drmPending = false;
-    if (wav.isEmpty()) {
-        onDrmFailed(generation, QStringLiteral("the stream decoded to no audio"));
+    if (generation != quint64(m_generation)) {
+        if (stream)
+            stream->abort(QStringLiteral("track changed"));
         return;
     }
+    m_drmPending = false;
     // a seek made while the track was being prepared is newer than the position it was started from;
     // take it before setSource({}) stops the old source and its LoadedMedia report spends m_resumeAt
     const qint64 resumeAt = m_resumeAt >= 0 ? m_resumeAt : m_drmResumeAt;
     m_drmResumeAt = -1;
     m_hasSource = false;
+    abortDrmStream();
+    m_player->stop();
     m_player->setSource({});
     releaseDrmDevice();
-    auto *device = new QBuffer;
-    device->setData(wav);
-    if (!device->open(QIODevice::ReadOnly)) {
+    auto *device = new DrmStreamDevice(stream);
+    if (!device->isOpen()) {
         delete device;
+        stream->abort(QStringLiteral("could not open the decoded audio"));
         onDrmFailed(generation, QStringLiteral("could not open the decoded audio"));
         return;
     }
+    m_drmStream = stream;
     m_drmDevice = device;
     m_resumeAt = resumeAt;
     m_drmSource = true;
@@ -734,11 +760,20 @@ void PlayerController::onDrmFailed(quint64 generation, const QString &error)
     if (generation != quint64(m_generation))
         return;
     m_drmPending = false;
-    m_drmSource = false;
     m_drmResumeAt = -1;
     m_hasSource = false;
+    abortDrmStream();
+    m_player->stop();
+    m_player->setSource({});
+    releaseDrmDevice();
     setLoading(false);
     qWarning() << "DRM playback failed:" << error;
+    if (m_retries < 1) {
+        // a network hiccup or an expired URL: resolve and decode again, resuming where it stopped
+        ++m_retries;
+        resolveAndPlay(m_position, true);
+        return;
+    }
     emit message(tr("Playback failed: %1").arg(error));
     if (m_wantPlay) {
         const int gen = m_generation;
@@ -927,7 +962,10 @@ void PlayerController::seek(qint64 ms)
     m_seekTarget = ms;
     m_seekClock.start();
     m_lastReported = ms;  // a backward seek must not look like the position standing still
-    if (m_hasSource && m_resumeAt < 0)
+    // while the player still probes the growing DRM WAV the position is applied once its buffer is
+    // filled and probing is off; otherwise the target would be answered with the probe's zero fill
+    const bool probesPending = m_drmSource && m_drmDevice && m_drmDevice->isProbing();
+    if (m_hasSource && m_resumeAt < 0 && !probesPending)
         m_player->setPosition(ms);
     else
         m_resumeAt = ms;

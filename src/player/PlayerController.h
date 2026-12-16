@@ -6,14 +6,16 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
+#include <memory>
 
 class QMediaPlayer;
 class QAudioOutput;
 class QTimer;
 class QJsonObject;
-class QBuffer;
+class DrmStreamDevice;
 class SoundCloudApi;
 class DrmDecoder;
+class DrmStream;
 
 // The player: a queue of track items (see sc::item), streams resolved through api-v2 and played by
 // QMediaPlayer (FFmpeg backend, HLS). Owns shuffle/repeat, skips tracks that can't be played here (DRM-only),
@@ -119,10 +121,12 @@ private:
     void resolveAndPlay(qint64 resumeAt, bool freshTrack);
     void withTrack(qint64 id, bool fresh, std::function<void(const QJsonObject &)> cb);
     // DRM-protected tracks are prepared by DrmDecoder (no browser): a resolved manifest URL and license
-    // token go in, a WAV image comes back and is played by the same QMediaPlayer as every other track.
+    // token go in, and a growing WAV stream comes back that the same QMediaPlayer plays while the
+    // decoder keeps appending to it.
     void startDrm(quint64 generation, const QString &manifestUrl, const QString &licenseToken, qint64 resumeAt);
-    void onDrmDecoded(quint64 generation, const QByteArray &wav);
+    void onDrmStreamReady(quint64 generation, const std::shared_ptr<DrmStream> &stream);
     void onDrmFailed(quint64 generation, const QString &error);
+    void abortDrmStream();
     void releaseDrmDevice();
     void skipUnplayable(const QString &title);
     void advance(int dir, bool userAction);
@@ -139,9 +143,10 @@ private:
     QMediaPlayer *m_player;
     QAudioOutput *m_output;
     DrmDecoder *m_drm = nullptr;
-    QBuffer *m_drmDevice = nullptr;  // the decoded WAV handed to m_player; QMediaPlayer does not own it
-    bool m_drmPending = false;       // a DRM track is being prepared
-    bool m_drmSource = false;        // the current source is a decoded DRM WAV (no URL to re-resolve)
+    DrmStreamDevice *m_drmDevice = nullptr;  // the growing WAV handed to m_player; QMediaPlayer does not own it
+    std::shared_ptr<DrmStream> m_drmStream;
+    bool m_drmPending = false;         // a DRM track is being prepared
+    bool m_drmSource = false;          // the current source is the DRM WAV stream (no URL to re-resolve)
     qint64 m_drmResumeAt = -1;
 
     QVariantList m_queue;
