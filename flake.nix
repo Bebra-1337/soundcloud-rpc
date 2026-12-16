@@ -9,7 +9,15 @@
     let
       supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
-      pkgsFor = system: nixpkgs.legacyPackages.${system};
+      # The Widevine CDM comes from the unfree widevine-cdm package (Google's CDM, taken from
+      # the Chrome package); allow that one package only.
+      pkgsFor = system: import nixpkgs {
+        inherit system;
+        config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) [ "widevine-cdm" ];
+      };
+      widevineCdmPath = system:
+        let arch = if system == "aarch64-linux" then "linux_arm64" else "linux_x64";
+        in "${(pkgsFor system).widevine-cdm}/share/google/chrome/WidevineCdm/_platform_specific/${arch}/libwidevinecdm.so";
     in
     {
       # `pkgs.soundcloud-rpc` after `nixpkgs.overlays = [ inputs.soundcloud-rpc.overlays.default ];`
@@ -38,6 +46,7 @@
             inputsFrom = [ self.packages.${system}.default ];
             packages = with pkgs; [ clang-tools gdb ];
             shellHook = ''
+              export SOUNDCLOUD_RPC_WIDEVINE_CDM="${widevineCdmPath system}"
               echo "SoundCloud RPC dev shell — build: cmake -B build -G Ninja && cmake --build build"
             '';
           };

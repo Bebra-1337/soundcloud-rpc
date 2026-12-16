@@ -11,6 +11,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND qt_components DBus)
 endif()
 find_package(Qt6 6.8 REQUIRED COMPONENTS ${qt_components})
+find_package(PkgConfig REQUIRED)
+# the native DRM path demuxes the encrypted HLS/fMP4 with FFmpeg and decodes AAC itself
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswresample)
 qt_standard_project_setup(REQUIRES 6.8)
 
 # Idle-screen themes: a static QML module shared by the app and the theme preview.
@@ -30,6 +33,9 @@ qt_add_executable(soundcloud-rpc
     src/models/PagedListModel.h src/models/PagedListModel.cpp
     src/player/PlayerController.h src/player/PlayerController.cpp
     src/player/AudioAnalyser.h src/player/AudioAnalyser.cpp
+    src/drm/DrmDecoder.h src/drm/DrmDecoder.cpp
+    src/drm/WidevineCdm.h src/drm/WidevineCdm.cpp
+    src/drm/widevine/cdm_shim.cc
     src/integrations/DiscordIpc.h src/integrations/DiscordIpc.cpp
     src/integrations/DiscordPresence.h src/integrations/DiscordPresence.cpp
 )
@@ -64,6 +70,7 @@ qt_add_qml_module(soundcloud-rpc
 target_link_libraries(soundcloud-rpc PRIVATE
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2
     Qt6::Multimedia Qt6::WebEngineCore Qt6::WebEngineWidgets
+    PkgConfig::FFMPEG
     scidleplugin)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(soundcloud-rpc PRIVATE Qt6::DBus)

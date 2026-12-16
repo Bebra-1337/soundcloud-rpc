@@ -57,7 +57,8 @@ QVariantMap trackItem(const QJsonObject &t)
     m[QStringLiteral("likes")] = t.value(QLatin1StringView("likes_count")).toInteger();
     m[QStringLiteral("plays")] = t.value(QLatin1StringView("playback_count")).toInteger();
     m[QStringLiteral("snippet")] = snippet;
-    // the full version exists, but only as DRM-encrypted HLS (Widevine): it plays in full on soundcloud.com only
+    // the full version exists only as DRM-encrypted HLS that this client cannot play (e.g. FairPlay), so
+    // the account is left with the snippet; Widevine (ctr-encrypted-hls) is part of pickTranscoding now
     bool encryptedFull = false;
     for (const QJsonValue &v : t.value(QLatin1StringView("media")).toObject().value(QLatin1StringView("transcodings")).toArray()) {
         const QJsonObject o = v.toObject();
@@ -231,8 +232,8 @@ QJsonObject pickTranscoding(const QJsonObject &track)
         const QString protocol = str(fmt, "protocol");
         const QString mime = str(fmt, "mime_type");
         const QString preset = str(tc, "preset");
-        if (str(tc, "url").isEmpty() || protocol.contains(QLatin1StringView("encrypted")))
-            continue;  // cbc-/ctr-encrypted-hls need a Widevine CDM
+        if (str(tc, "url").isEmpty())
+            continue;
         int score = 0;
         if (protocol == QLatin1StringView("hls")) {
             if (mime.contains(QLatin1StringView("mp4a")) || mime.startsWith(QLatin1StringView("audio/mp4")))
@@ -245,15 +246,25 @@ QJsonObject pickTranscoding(const QJsonObject &track)
                 score = 10;
         } else if (protocol == QLatin1StringView("progressive")) {
             score = 35;
+        } else if (protocol == QLatin1StringView("ctr-encrypted-hls")
+                   && (mime.contains(QLatin1StringView("mp4a")) || mime.startsWith(QLatin1StringView("audio/mp4")))) {
+            // Widevine (CENC/AES-CTR) AAC, played by the native CDM path (see drm/DrmDecoder)
+            score = 39;
         } else {
+            // cbc-encrypted-hls is FairPlay, and the ABR playlists are not handled
             continue;
         }
         if (preset.contains(QLatin1StringView("160")))
             score += 5;  // aac_160k (Go+) over aac_96k when the account gets both
         if (str(tc, "quality") == QLatin1StringView("hq"))
             score += 2;
-        if (!tc.value(QLatin1StringView("snipped")).toBool())
-            score += 100;  // a full stream always beats the 30-second preview, whatever its format
+        const bool encrypted = protocol == QLatin1StringView("ctr-encrypted-hls");
+        const bool full = !tc.value(QLatin1StringView("snipped")).toBool();
+        if (encrypted && !full)
+            continue;  // a protected 30-second preview is never worth a CDM session
+        if (full)
+            // a clear full stream is always preferred; a full Widevine stream beats a 30-second preview
+            score += encrypted ? 500 : 1000;
         if (score > bestScore) {
             bestScore = score;
             best = tc;
@@ -265,6 +276,13 @@ QJsonObject pickTranscoding(const QJsonObject &track)
 bool isPlayable(const QJsonObject &track)
 {
     return !pickTranscoding(track).isEmpty();
+}
+
+bool isEncryptedTranscoding(const QJsonObject &transcoding)
+{
+    const QString protocol = transcoding.value(QLatin1StringView("format")).toObject()
+                                 .value(QLatin1StringView("protocol")).toString();
+    return protocol.contains(QLatin1StringView("encrypted"));
 }
 
 } // namespace sc

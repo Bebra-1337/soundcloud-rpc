@@ -11,7 +11,9 @@ class QMediaPlayer;
 class QAudioOutput;
 class QTimer;
 class QJsonObject;
+class QBuffer;
 class SoundCloudApi;
+class DrmDecoder;
 
 // The player: a queue of track items (see sc::item), streams resolved through api-v2 and played by
 // QMediaPlayer (FFmpeg backend, HLS). Owns shuffle/repeat, skips tracks that can't be played here (DRM-only),
@@ -116,6 +118,12 @@ private:
     void startCurrent();
     void resolveAndPlay(qint64 resumeAt, bool freshTrack);
     void withTrack(qint64 id, bool fresh, std::function<void(const QJsonObject &)> cb);
+    // DRM-protected tracks are prepared by DrmDecoder (no browser): a resolved manifest URL and license
+    // token go in, a WAV image comes back and is played by the same QMediaPlayer as every other track.
+    void startDrm(quint64 generation, const QString &manifestUrl, const QString &licenseToken, qint64 resumeAt);
+    void onDrmDecoded(quint64 generation, const QByteArray &wav);
+    void onDrmFailed(quint64 generation, const QString &error);
+    void releaseDrmDevice();
     void skipUnplayable(const QString &title);
     void advance(int dir, bool userAction);
     void autoplayRelated();
@@ -130,6 +138,11 @@ private:
     SoundCloudApi *m_api;
     QMediaPlayer *m_player;
     QAudioOutput *m_output;
+    DrmDecoder *m_drm = nullptr;
+    QBuffer *m_drmDevice = nullptr;  // the decoded WAV handed to m_player; QMediaPlayer does not own it
+    bool m_drmPending = false;       // a DRM track is being prepared
+    bool m_drmSource = false;        // the current source is a decoded DRM WAV (no URL to re-resolve)
+    qint64 m_drmResumeAt = -1;
 
     QVariantList m_queue;
     QList<int> m_order;  // play order over m_queue (identity, or shuffled with the current track first)

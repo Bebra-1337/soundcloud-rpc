@@ -23,9 +23,12 @@ QVariantMap item(const QJsonObject &entry);
 // Playlists carry full objects only for their first few tracks; the rest are stubs with just an id.
 bool isStub(const QJsonObject &track);
 
-// The best stream the client can play: non-encrypted HLS (AAC preferred) or progressive. Empty when the
-// track is only offered as DRM-encrypted HLS (Widevine), which this client does not (and may not) decode.
+// The best stream the client can play: non-encrypted HLS (AAC preferred) or progressive; when only a
+// DRM-protected stream exists, Widevine AAC HLS (ctr-encrypted-hls), which the native CDM path plays.
+// Empty when nothing playable is on offer (for example FairPlay-only cbc-encrypted-hls).
 QJsonObject pickTranscoding(const QJsonObject &track);
 bool isPlayable(const QJsonObject &track);
+// True for a transcoding that needs the Widevine CDM (picked only if pickTranscoding chose it).
+bool isEncryptedTranscoding(const QJsonObject &transcoding);
 
 } // namespace sc

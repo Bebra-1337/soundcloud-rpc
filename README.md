@@ -16,7 +16,7 @@ A native desktop client for **SoundCloud** (C++ / Qt Quick) with Discord Rich Pr
 - 🌌 **Idle Screen**: click the cover (or the screen button, or `Ctrl+I`) for a full-window "now playing" scene with 15 grayscale themes; some react to the actual music (spectrum, stereo channels, kicks). A click or key press returns.
 - ⌨️ **Shortcuts**: `Space` play/pause, `←/→` seek 5 s, `Ctrl+←/→` previous/next, `Ctrl+F` search, `Ctrl+L` like, `Ctrl+Shift+C` copy track link, `Esc` back.
 
-> Tracks that SoundCloud only serves with DRM (Widevine, part of the major-label catalogue) can't be played by this client; they are marked with a lock and skipped. Go+ previews play their 30-second snippet, like on the site.
+> Tracks SoundCloud serves with Widevine DRM (part of the major-label catalogue) play natively too: the app loads the Widevine CDM from the `widevine-cdm` package and decrypts/decodes the stream itself, without a browser engine. Only DRM systems this platform has no CDM for (FairPlay's `cbc-encrypted-hls`) stay unplayable. Go+ previews play their 30-second snippet, like on the site.
 
 ---
 

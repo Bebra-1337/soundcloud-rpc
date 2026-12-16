@@ -3,6 +3,8 @@
   stdenv,
   cmake,
   ninja,
+  pkg-config,
+  ffmpeg,
   qt6,
   makeDesktopItem,
   copyDesktopItems,
@@ -10,9 +12,14 @@
   egl-wayland,
   egl-gbm,
   egl-x11,
+  widevine-cdm,
 }:
 
 let
+  # Google's Widevine CDM (the unfree widevine-cdm package); the app loads it natively for DRM tracks.
+  widevineCdmArch = if stdenv.hostPlatform.isAarch64 then "linux_arm64" else "linux_x64";
+  widevineCdmLib = "${widevine-cdm}/share/google/chrome/WidevineCdm/_platform_specific/${widevineCdmArch}/libwidevinecdm.so";
+
   # NVIDIA's EGL platforms without egl-wayland2: 1.0.2 leaks host memory on every presented frame when explicit
   # sync is in use (~1 GB an hour for a window repainting at 200 Hz on Hyprland, measured with driver 615.71);
   # egl-wayland 1.x keeps explicit sync and doesn't leak. Only NVIDIA's libEGL reads this; Mesa ignores it.
@@ -45,6 +52,7 @@ stdenv.mkDerivation {
   nativeBuildInputs = [
     cmake
     ninja
+    pkg-config
     qt6.wrapQtAppsHook
     copyDesktopItems
   ];
@@ -57,12 +65,17 @@ stdenv.mkDerivation {
     qt6.qtwayland
     qt6.qtsvg
     qt6.qtshadertools # qsb: the idle themes' shaders are compiled at build time
+    ffmpeg # demuxing the encrypted HLS/fMP4 and decoding AAC on the native DRM path
+    widevine-cdm # the CDM loaded at run time for DRM-protected tracks
   ];
 
   qtWrapperArgs = [
     "--set-default"
     "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS"
     "${eglPlatforms}/share/egl/egl_external_platform.d"
+    "--set-default"
+    "SOUNDCLOUD_RPC_WIDEVINE_CDM"
+    widevineCdmLib
   ];
 
   desktopItems = [
