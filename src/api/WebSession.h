@@ -27,8 +27,10 @@ public:
     ~WebSession() override;
 
     void setToken(const QString &token) { m_token = token; }
-    // url: the full api-v2 URL including client_id
-    void send(const QByteArray &verb, const QUrl &url, const QByteArray &body, QObject *context, Done done);
+    // url: the full api-v2 URL including client_id. contentType is only used with a body; an empty value keeps
+    // the application/json default (writes with a form-urlencoded body pass that type explicitly).
+    void send(const QByteArray &verb, const QUrl &url, const QByteArray &body, const QByteArray &contentType,
+              QObject *context, Done done);
 
 private:
     struct Request {
@@ -36,6 +38,7 @@ private:
         QByteArray verb;
         QUrl url;
         QByteArray body;
+        QByteArray contentType;
         QPointer<QObject> context;
         Done done;
         bool challenged = false;  // already went through a captcha once

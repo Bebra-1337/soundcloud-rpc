@@ -9,6 +9,9 @@ import ScBackend
 //  - dark / light: SoundCloud's own colors from its media kit (black #121212, white #FAFAFA, orange #FF5500),
 //    with the same mixes between them.
 //  - auto (default): system where the desktop palette is in use (Linux with qt6ct), otherwise dark.
+// The accent (active tab, play buttons, progress, ...) follows `App.accentMode`: auto takes the system accent when
+// it has color and falls back to SoundCloud orange when it is white or gray, system always takes it, orange always
+// uses the brand color. A white system accent used to make every active control look gray.
 // The idle screen gets bg, ink and accent from here too (Main.qml → IdleScreen, which hands them to the themes).
 QtObject {
     id: style
@@ -24,6 +27,10 @@ QtObject {
     function withAlpha(c, a) {
         return Qt.rgba(c.r, c.g, c.b, a)
     }
+    // A white or gray accent (common in monochrome desktop schemes) has no hue to show as "active".
+    function isNeutral(c) {
+        return Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b) < 0.10
+    }
 
     // SoundCloud media kit
     readonly property color brandOrange: "#ff5500"
@@ -32,6 +39,8 @@ QtObject {
 
     readonly property bool followSystem: App.colorMode === "system" || (App.colorMode === "auto" && App.systemPaletteDefault)
     readonly property bool light: !followSystem && App.colorMode === "light"
+    readonly property bool useSystemAccent: App.accentMode === "system"
+                                            || (App.accentMode === "auto" && followSystem && !isNeutral(system.accent))
 
     readonly property color bg: followSystem ? system.window : (light ? brandWhite : brandBlack)
     readonly property color ink: followSystem ? system.windowText : (light ? brandBlack : brandWhite)
@@ -46,11 +55,11 @@ QtObject {
     // the rail's glyph: white on dark colors, black on light ones, unless chosen in the settings
     readonly property url logo: App.logoStyle === "black" || (App.logoStyle === "auto" && isLight) ? "qrc:/logo-dark.png"
                                                                                                     : "qrc:/logo.png"
-    readonly property color accent: followSystem ? system.accent : brandOrange
+    readonly property color accent: useSystemAccent ? system.accent : brandOrange
     readonly property color accentHover: luminance(accent) > 0.5 ? Qt.darker(accent, 1.12) : Qt.lighter(accent, 1.25)
     // text and icons on accent-filled buttons: the brand's black on orange, or for a system accent the window color
     // or the brightest text, whichever stands out more
-    readonly property color onAccent: !followSystem ? brandBlack
+    readonly property color onAccent: !useSystemAccent ? brandBlack
                                       : Math.abs(luminance(accent) - luminance(bg)) > Math.abs(luminance(accent) - luminance(system.highlightedText))
                                         ? bg : system.highlightedText
 

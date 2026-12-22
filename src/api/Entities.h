@@ -15,6 +15,9 @@ QString artwork(const QString &url, const QString &size);
 QVariantMap trackItem(const QJsonObject &track);
 QVariantMap playlistItem(const QJsonObject &playlist);
 QVariantMap userItem(const QJsonObject &user);
+// A track comment. The API returns comments flat: replies are ordinary comments whose body starts with
+// "@<permalink>: " and whose timestamp is the parent's (the website does the same).
+QVariantMap commentItem(const QJsonObject &comment);
 
 // Any collection element: a plain entity (has "kind") or a wrapper such as {type, track, user} from the
 // stream, {track} from likes/history or {playlist}/{system_playlist} from the library.

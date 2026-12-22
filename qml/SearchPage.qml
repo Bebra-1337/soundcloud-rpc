@@ -78,6 +78,7 @@ Item {
         anchors.top: field.bottom
         anchors.topMargin: 12
         x: Style.gutter
+        width: parent.width - 2 * Style.gutter
         visible: root.query !== ""
         chips: root.kinds
         current: root.kind

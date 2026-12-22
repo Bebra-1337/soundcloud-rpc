@@ -44,7 +44,7 @@ static const char *kFetchJs = R"JS(
                                                 'Accept': 'application/json, text/javascript, */*; q=0.01' } };
     if (r.body) {
         opts.body = r.body;
-        opts.headers['Content-Type'] = 'application/json';
+        opts.headers['Content-Type'] = r.contentType || 'application/json';
     }
     let res;
     try {
@@ -81,9 +81,10 @@ WebSession::~WebSession()
     delete m_page;
 }
 
-void WebSession::send(const QByteArray &verb, const QUrl &url, const QByteArray &body, QObject *context, Done done)
+void WebSession::send(const QByteArray &verb, const QUrl &url, const QByteArray &body, const QByteArray &contentType,
+                      QObject *context, Done done)
 {
-    Request r{m_nextId++, verb, url, body, context, std::move(done)};
+    Request r{m_nextId++, verb, url, body, contentType, context, std::move(done)};
     m_idle->start();
     if (m_ready && !m_view) {
         run(r);
@@ -146,6 +147,7 @@ void WebSession::run(const Request &r)
                           {QStringLiteral("method"), QString::fromLatin1(r.verb)},
                           {QStringLiteral("url"), r.url.toString(QUrl::FullyEncoded)},
                           {QStringLiteral("body"), QString::fromUtf8(r.body)},
+                          {QStringLiteral("contentType"), QString::fromLatin1(r.contentType)},
                           {QStringLiteral("token"), m_token}};
     const QString js = QString::fromLatin1(kFetchJs).arg(QString::fromUtf8(QJsonDocument(req).toJson(QJsonDocument::Compact)));
     m_page->runJavaScript(js, QWebEngineScript::MainWorld);

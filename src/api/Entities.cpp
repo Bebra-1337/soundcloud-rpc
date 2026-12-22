@@ -70,6 +70,9 @@ QVariantMap trackItem(const QJsonObject &t)
     m[QStringLiteral("stub")] = isStub(t);
     // stubs have no media yet; assume playable until the full object says otherwise
     m[QStringLiteral("playable")] = isStub(t) || !tc.isEmpty();
+    m[QStringLiteral("commentable")] = !t.contains(QLatin1StringView("commentable"))
+                                       || t.value(QLatin1StringView("commentable")).toBool();
+    m[QStringLiteral("commentCount")] = t.value(QLatin1StringView("comment_count")).toInteger();
     return m;
 }
 
@@ -152,6 +155,28 @@ QVariantMap userItem(const QJsonObject &u)
     m[QStringLiteral("trackCount")] = u.value(QLatin1StringView("track_count")).toInt();
     m[QStringLiteral("description")] = str(u, "description");
     m[QStringLiteral("playable")] = true;
+    return m;
+}
+
+QVariantMap commentItem(const QJsonObject &c)
+{
+    const QJsonObject user = c.value(QLatin1StringView("user")).toObject();
+    const QVariantMap author = userItem(user);
+    QVariantMap m;
+    m[QStringLiteral("kind")] = QStringLiteral("comment");
+    m[QStringLiteral("id")] = c.value(QLatin1StringView("id")).toInteger();
+    m[QStringLiteral("body")] = str(c, "body");
+    const QJsonValue timestamp = c.value(QLatin1StringView("timestamp"));
+    m[QStringLiteral("timestamp")] = timestamp.isDouble() ? timestamp.toInteger() : 0;
+    m[QStringLiteral("createdAt")] = str(c, "created_at");
+    m[QStringLiteral("trackId")] = c.value(QLatin1StringView("track_id")).toInteger();
+    m[QStringLiteral("user")] = author;
+    m[QStringLiteral("userId")] = author.value(QStringLiteral("id"));
+    m[QStringLiteral("username")] = author.value(QStringLiteral("title"));
+    m[QStringLiteral("userPermalink")] = str(user, "permalink");
+    m[QStringLiteral("userUrl")] = str(user, "permalink_url");
+    m[QStringLiteral("artwork")] = author.value(QStringLiteral("artwork"));
+    m[QStringLiteral("artworkFallback")] = author.value(QStringLiteral("artworkLarge"));
     return m;
 }
 

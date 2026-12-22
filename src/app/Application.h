@@ -34,9 +34,12 @@ class Application : public QObject
     Q_PROPERTY(int idleDelayMax READ idleDelayMax CONSTANT)
     Q_PROPERTY(QString colorMode READ colorMode WRITE setColorMode NOTIFY colorModeChanged)
     Q_PROPERTY(QVariantList colorModes READ colorModes CONSTANT)
+    Q_PROPERTY(QString accentMode READ accentMode WRITE setAccentMode NOTIFY accentModeChanged)
+    Q_PROPERTY(QVariantList accentModes READ accentModes CONSTANT)
     Q_PROPERTY(QString logoStyle READ logoStyle WRITE setLogoStyle NOTIFY logoStyleChanged)
     Q_PROPERTY(bool systemPaletteDefault READ systemPaletteDefault CONSTANT)
     Q_PROPERTY(bool idleActive READ idleActive WRITE setIdleActive NOTIFY idleActiveChanged)
+    Q_PROPERTY(bool windowActive READ windowActive NOTIFY windowActiveChanged)
     Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
     Q_PROPERTY(int cacheLimit READ cacheLimit WRITE setCacheLimit NOTIFY cacheLimitChanged)  // MB
     Q_PROPERTY(int cacheLimitMin READ cacheLimitMin CONSTANT)
@@ -53,6 +56,7 @@ public:
     QVariantList idleThemes() const;
     // the idle screen opens by itself after this many seconds without input while music plays
     bool idleAuto() const { return m_idleAuto; }
+    bool windowActive() const;
     void setIdleAuto(bool on);
     int idleDelay() const { return m_idleDelay; }
     void setIdleDelay(int seconds);
@@ -62,6 +66,11 @@ public:
     QString colorMode() const { return m_colorMode; }
     void setColorMode(const QString &mode);
     QVariantList colorModes() const;
+    // "auto" (the system accent if it has color, otherwise SoundCloud orange) | "system" | "orange": the accent
+    // used for active things in the main UI (Style.accent)
+    QString accentMode() const { return m_accentMode; }
+    void setAccentMode(const QString &mode);
+    QVariantList accentModes() const;
     // "auto" (black on light colors, white on dark) | "white" | "black": the glyph in the rail (Style.logo)
     QString logoStyle() const { return m_logoStyle; }
     void setLogoStyle(const QString &style);
@@ -105,8 +114,10 @@ public:
 signals:
     void idleThemeChanged();
     void colorModeChanged();
+    void accentModeChanged();
     void logoStyleChanged();
     void idleActiveChanged();
+    void windowActiveChanged();
     void idleAutoChanged();
     void idleDelayChanged();
     void languageChanged();
@@ -116,6 +127,8 @@ signals:
     void openItemRequested(const QVariantMap &item);
     void playCollectionRequested(const QVariantMap &item);
     void menuRequested(const QVariantMap &item);
+    // the main window got focus again: pages whose data changes elsewhere (play history) can synchronize
+    void windowActivated();
     void toast(const QString &text);
 
 protected:
@@ -146,6 +159,7 @@ private:
     QActionGroup *m_colorGroup = nullptr;
 
     QString m_colorMode;
+    QString m_accentMode;
     QString m_logoStyle;
     QString m_idleTheme;
     QString m_language;

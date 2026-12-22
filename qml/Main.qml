@@ -93,6 +93,18 @@ ApplicationWindow {
         currentStack.push(queuePage)
     }
 
+    function openComments(item) {
+        if (!item || item.kind !== "track" || item.id === undefined)
+            return
+        const current = currentStack.currentItem
+        if (current && current.objectName === "comments") {
+            if (("" + current.track.id) !== ("" + item.id))
+                current.track = item
+            return
+        }
+        currentStack.push(commentsPage, { track: item })
+    }
+
     Connections {
         target: App
         function onOpenItemRequested(item) { win.openItem(item) }
@@ -105,6 +117,7 @@ ApplicationWindow {
     Component { id: playlistPage; PlaylistPage { } }
     Component { id: userPage; UserPage { } }
     Component { id: queuePage; QueuePage { objectName: "queue" } }
+    Component { id: commentsPage; CommentsPage { objectName: "comments" } }
 
     Rail {
         id: rail
@@ -141,11 +154,15 @@ ApplicationWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         onOpenQueue: win.openQueue()
+        onOpenComments: win.openComments(Player.current)
         onOpenArtist: if (Player.current.userId > 0)
             win.openItem({ kind: "user", id: Player.current.userId, title: Player.current.artist })
     }
 
-    ItemMenu { id: itemMenu }
+    ItemMenu {
+        id: itemMenu
+        onCommentsRequested: (item) => win.openComments(item)
+    }
 
     Toast {
         id: toast

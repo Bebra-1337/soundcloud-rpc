@@ -39,9 +39,21 @@
 static const std::pair<const char *, const char *> kColorModes[] = {
     {"auto", QT_TRANSLATE_NOOP("Application", "Automatic")}, {"system", QT_TRANSLATE_NOOP("Application", "System colors")}, {"dark", QT_TRANSLATE_NOOP("Application", "Dark")}, {"light", QT_TRANSLATE_NOOP("Application", "Light")}};
 
+static const std::pair<const char *, const char *> kAccentModes[] = {
+    {"auto", QT_TRANSLATE_NOOP("Application", "Automatic")}, {"system", QT_TRANSLATE_NOOP("Application", "System")}, {"orange", QT_TRANSLATE_NOOP("Application", "SoundCloud orange")}};
+
 static bool isKnownColorMode(const QString &mode)
 {
     for (const auto &[k, label] : kColorModes) {
+        if (mode == QLatin1StringView(k))
+            return true;
+    }
+    return false;
+}
+
+static bool isKnownAccentMode(const QString &mode)
+{
+    for (const auto &[k, label] : kAccentModes) {
         if (mode == QLatin1StringView(k))
             return true;
     }
@@ -140,6 +152,8 @@ Application::Application(bool minimized, const QStringList &urls, QObject *paren
     const QString theme = QSettings().value(QStringLiteral("idle/theme"), kDefaultIdleTheme).toString();
     const QString mode = QSettings().value(QStringLiteral("ui/colorMode"), QStringLiteral("auto")).toString();
     m_colorMode = isKnownColorMode(mode) ? mode : QStringLiteral("auto");
+    const QString accent = QSettings().value(QStringLiteral("ui/accentMode"), QStringLiteral("auto")).toString();
+    m_accentMode = isKnownAccentMode(accent) ? accent : QStringLiteral("auto");
     const QString logo = QSettings().value(QStringLiteral("ui/logo"), QStringLiteral("auto")).toString();
     m_logoStyle = isKnownLogoStyle(logo) ? logo : QStringLiteral("auto");
     m_idleTheme = isKnownTheme(theme) ? theme : kDefaultIdleTheme;
@@ -205,6 +219,14 @@ Application::Application(bool minimized, const QStringList &urls, QObject *paren
     connect(m_window, &QWindow::visibleChanged, this, [this](bool visible) {
         if (!visible)
             setIdleActive(false);
+        else
+            emit windowActivated();  // shown from the tray: let Home / Library sync the play history
+        emit windowActiveChanged();
+    });
+    connect(m_window, &QWindow::activeChanged, this, [this] {
+        emit windowActiveChanged();
+        if (m_window->isActive())
+            emit windowActivated();
     });
     connect(m_window, &QWindow::visibilityChanged, this, &Application::restartIdleTimer);
 
@@ -281,6 +303,11 @@ bool Application::systemPaletteDefault() const
 #endif
 }
 
+bool Application::windowActive() const
+{
+    return m_window && m_window->isActive();
+}
+
 void Application::setColorMode(const QString &mode)
 {
     if (!isKnownColorMode(mode) || mode == m_colorMode)
@@ -303,9 +330,23 @@ void Application::setLogoStyle(const QString &style)
     emit logoStyleChanged();
 }
 
+void Application::setAccentMode(const QString &mode)
+{
+    if (!isKnownAccentMode(mode) || mode == m_accentMode)
+        return;
+    m_accentMode = mode;
+    QSettings().setValue(QStringLiteral("ui/accentMode"), mode);
+    emit accentModeChanged();
+}
+
 QVariantList Application::colorModes() const
 {
     return keyLabelList(kColorModes);
+}
+
+QVariantList Application::accentModes() const
+{
+    return keyLabelList(kAccentModes);
 }
 
 QVariantList Application::idleThemes() const

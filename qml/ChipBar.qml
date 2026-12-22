@@ -1,7 +1,8 @@
 import QtQuick
 
-// A row of filter chips: [{ key, label }, ...].
-Row {
+// A row of filter chips: [{ key, label }, ...]. Give it a width: long translations and narrow windows wrap the
+// chips onto further lines instead of letting them run under the Now Playing panel.
+Flow {
     id: bar
 
     property var chips: []

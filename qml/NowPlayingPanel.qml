@@ -9,6 +9,7 @@ Rectangle {
 
     signal openQueue()
     signal openArtist()
+    signal openComments()
 
     readonly property var track: Player.current
     // the cover as actually loaded, for the backdrop, the idle screen, Discord and MPRIS
@@ -257,6 +258,14 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 32
                     iconSize: 18
+                    icon: "comment"
+                    tip: qsTr("Comments")
+                    onClicked: panel.openComments()
+                }
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    size: 32
+                    iconSize: 18
                     icon: "queue"
                     tip: qsTr("Queue")
                     onClicked: panel.openQueue()
@@ -269,7 +278,7 @@ Rectangle {
                     tip: qsTr("Idle screen")
                     onClicked: App.showIdle()
                 }
-                Item { width: parent.width - 32 * 4 - 2 * 5 - volume.width; height: 1 }
+                Item { width: parent.width - 32 * 5 - 2 * 6 - volume.width; height: 1 }
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
                     size: 32

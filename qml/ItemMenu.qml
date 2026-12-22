@@ -9,6 +9,7 @@ Menu {
 
     property var item: ({})
     readonly property bool isTrack: item.kind === "track"
+    signal commentsRequested(var item)
 
     function openFor(it) {
         item = it
@@ -43,6 +44,11 @@ Menu {
         text: Api.likesRevision >= 0 && Api.isLiked(menu.item.id) ? qsTr("Unlike") : qsTr("Like")
         enabled: menu.isTrack
         onTriggered: Api.setLiked(menu.item.id, !Api.isLiked(menu.item.id))
+    }
+    Entry {
+        text: qsTr("Comments")
+        enabled: menu.isTrack
+        onTriggered: menu.commentsRequested(menu.item)
     }
     Entry {
         text: qsTr("Go to artist")

@@ -174,6 +174,16 @@ void PagedListModel::prepend(const QVariantMap &item)
     emit countChanged();
 }
 
+void PagedListModel::prependPlay(const QVariantMap &item)
+{
+    if (!m_loaded || item.isEmpty())
+        return;
+    beginInsertRows({}, 0, 0);
+    m_items.prepend(item);
+    endInsertRows();
+    emit countChanged();
+}
+
 void PagedListModel::removeById(const QVariant &id)
 {
     const int i = indexOfId(m_items, id);

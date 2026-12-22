@@ -88,6 +88,8 @@ public:
     // start playing items[index]; non-track items are left out of the queue
     Q_INVOKABLE void playList(const QVariantList &items, int index, const QString &context = {});
     Q_INVOKABLE void playTrack(const QVariantMap &item);
+    // play one track starting at a position (used by a comment's timestamp)
+    Q_INVOKABLE void playTrackAt(const QVariantMap &item, qint64 ms);
     Q_INVOKABLE void playNext(const QVariantMap &item);
     Q_INVOKABLE void enqueue(const QVariantMap &item);
     Q_INVOKABLE void jumpTo(int queueIndex);
@@ -163,6 +165,7 @@ private:
     qint64 m_position = 0;
     qint64 m_duration = 0;
     qint64 m_resumeAt = -1;
+    qint64 m_startAt = -1;  // consumed by startCurrent(); playTrackAt sets it
     int m_generation = 0;
     int m_retries = 0;
     int m_skips = 0;

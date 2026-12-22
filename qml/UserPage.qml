@@ -3,7 +3,8 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ScBackend
 
-// An artist / user: avatar and stats on the left, their tracks, playlists and likes on the right.
+// An artist / user: tabs under the header, then avatar and stats on the left and their tracks, playlists and
+// likes on the right.
 Item {
     id: root
 
@@ -39,7 +40,8 @@ Item {
 
     Column {
         id: side
-        anchors.top: header.bottom
+        anchors.top: chips.bottom
+        anchors.topMargin: 14
         x: Style.gutter
         width: 170
         spacing: 8
@@ -69,8 +71,8 @@ Item {
     ChipBar {
         id: chips
         anchors.top: header.bottom
-        anchors.left: side.right
-        anchors.leftMargin: 16
+        x: Style.gutter
+        width: parent.width - 2 * Style.gutter
         chips: root.sections
         current: root.section
         onPicked: (key) => root.section = key
@@ -78,7 +80,7 @@ Item {
 
     StackLayout {
         anchors.top: chips.bottom
-        anchors.topMargin: 10
+        anchors.topMargin: 14
         anchors.bottom: parent.bottom
         anchors.left: side.right
         anchors.right: parent.right

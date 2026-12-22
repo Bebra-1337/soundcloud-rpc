@@ -53,6 +53,7 @@ set(ui_qml
     ChipBar.qml ItemRow.qml ItemList.qml ItemGrid.qml ItemMenu.qml Card.qml Shelf.qml Waveform.qml
     NowPlayingPanel.qml SignInPanel.qml Toast.qml
     HomePage.qml FeedPage.qml LibraryPage.qml SearchPage.qml PlaylistPage.qml UserPage.qml QueuePage.qml
+    CommentsPage.qml
     SettingsPage.qml)
 set(ui_qml_paths)
 foreach(f IN LISTS ui_qml)

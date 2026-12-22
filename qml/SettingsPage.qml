@@ -3,8 +3,9 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ScBackend
 
-// Settings in three tabs: General (colors, logo, language), Idle screen (when it opens, which theme) and Storage
-// (the disk cache).
+// Settings in three tabs: General (colors, accent, logo, language), Idle screen (when it opens, which theme) and
+// Storage (the disk cache). Cards fill the page and sit two per row when there is room; at narrow widths they
+// stack and the page scrolls.
 Item {
     id: root
 
@@ -22,6 +23,12 @@ Item {
         dark: qsTr("SoundCloud's dark colors."),
         light: qsTr("SoundCloud's light colors.")
     })
+    readonly property var accentHints: ({
+        auto: qsTr("Follows the system accent when it has color; a white or gray one falls back to SoundCloud orange."),
+        system: qsTr("Always uses the system accent, even when it is white or gray."),
+        orange: qsTr("Always uses SoundCloud orange.")
+    })
+    readonly property int twoColumnWidth: 720
 
     function fmtBytes(b) {
         if (b < 0)
@@ -40,6 +47,7 @@ Item {
     // the size is counted when the tab is shown (it changes while browsing, not while looking at it)
     readonly property bool storageShown: visible && tab === "storage"
     onStorageShownChanged: if (storageShown) App.refreshCacheSize()
+    onTabChanged: scroller.contentY = 0  // a narrower card stack leaves no stale scroll offset behind
 
     PageHeader {
         id: header
@@ -52,21 +60,25 @@ Item {
         id: tabBar
         anchors.top: header.bottom
         x: Style.gutter
+        width: parent.width - 2 * Style.gutter
         chips: root.tabs
         current: root.tab
         onPicked: (key) => root.tab = key
     }
 
     Flickable {
+        id: scroller
         anchors.top: tabBar.bottom
         anchors.topMargin: 16
         anchors.bottom: parent.bottom
         width: parent.width
+        contentWidth: width
         contentHeight: pages.height + Style.gutter
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         interactive: contentHeight > height
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        flickableDirection: Flickable.VerticalFlick
+        ScrollBar.vertical: ScrollBar { policy: scroller.interactive ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded }
 
         Item {
             id: pages
@@ -74,15 +86,16 @@ Item {
             width: parent.width - 2 * Style.gutter
             height: general.visible ? general.implicitHeight : idle.visible ? idle.implicitHeight : storage.implicitHeight
 
-            Flow {
+            GridLayout {
                 id: general
                 visible: root.tab === "general"
                 width: parent.width
-                spacing: 16
+                columns: width >= root.twoColumnWidth ? 2 : 1
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Card {
-                    width: Math.min(410, general.width)
-                    title: qsTr("Theme")
+                    title: qsTr("Colors")
                     ChipFlow {
                         chips: App.colorModes
                         current: App.colorMode
@@ -90,6 +103,23 @@ Item {
                     }
                     Hint { text: root.colorHints[App.colorMode] || "" }
 
+                    Text {
+                        Layout.topMargin: 4
+                        text: qsTr("Accent")
+                        color: Style.inkDim
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+                    ChipFlow {
+                        chips: App.accentModes
+                        current: App.accentMode
+                        onPicked: (key) => App.accentMode = key
+                    }
+                    Hint { text: root.accentHints[App.accentMode] || "" }
+                }
+
+                Card {
+                    title: qsTr("Interface")
                     Text {
                         Layout.topMargin: 4
                         text: qsTr("Logo")
@@ -103,11 +133,13 @@ Item {
                         LogoTile { key: "white"; label: qsTr("White") }
                         LogoTile { key: "black"; label: qsTr("Black") }
                     }
-                }
-
-                Card {
-                    width: Math.min(410, general.width)
-                    title: qsTr("Language")
+                    Text {
+                        Layout.topMargin: 4
+                        text: qsTr("Language")
+                        color: Style.inkDim
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
                     ChipFlow {
                         chips: App.languages
                         current: App.language
@@ -120,7 +152,7 @@ Item {
             ColumnLayout {
                 id: idle
                 visible: root.tab === "idle"
-                width: Math.min(parent.width, 760)
+                width: parent.width
 
                 Card {
                     title: qsTr("Idle screen")
@@ -133,7 +165,7 @@ Item {
                             text: qsTr("Open by itself while music plays and the app isn't touched")
                             color: Style.ink
                             font.pixelSize: 13
-                            elide: Text.ElideRight
+                            wrapMode: Text.WordWrap
                         }
                         Toggle {
                             checked: App.idleAuto
@@ -200,6 +232,10 @@ Item {
                         }
                     }
 
+                    Hint {
+                        text: qsTr("The timer runs only while music plays and the window is visible.")
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.topMargin: 6
@@ -226,10 +262,13 @@ Item {
                 }
             }
 
-            ColumnLayout {
+            GridLayout {
                 id: storage
                 visible: root.tab === "storage"
-                width: Math.min(parent.width, 620)
+                width: parent.width
+                columns: width >= root.twoColumnWidth ? 2 : 1
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Card {
                     title: qsTr("Cache")
@@ -280,16 +319,17 @@ Item {
                         }
                     }
 
+                    Hint {
+                        text: qsTr("Covers, waveforms and the last Home, Feed and Library, so they open at once and also without a connection.")
+                    }
+                }
+
+                Card {
+                    title: qsTr("Limit")
+
                     RowLayout {
                         Layout.fillWidth: true
-                        Layout.topMargin: 4
                         spacing: 12
-                        Text {
-                            //: the cache size limit slider
-                            text: qsTr("Limit")
-                            color: Style.inkDim
-                            font.pixelSize: 13
-                        }
                         AccentSlider {
                             Layout.fillWidth: true
                             from: App.cacheLimitMin
@@ -308,7 +348,7 @@ Item {
                     }
 
                     Hint {
-                        text: qsTr("Covers, waveforms and the last Home, Feed and Library, so they open at once and also without a connection. When the covers reach the limit, the oldest are removed.")
+                        text: qsTr("When the covers reach the limit, the oldest are removed.")
                     }
                 }
             }
@@ -351,6 +391,7 @@ Item {
         property string title
         default property alias content: body.data
         Layout.fillWidth: true
+        Layout.fillHeight: true
         implicitHeight: body.implicitHeight + 2 * 20
         radius: 14
         color: Style.panel

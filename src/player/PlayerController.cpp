@@ -509,6 +509,18 @@ void PlayerController::playTrack(const QVariantMap &item)
     playList({item}, 0, {});
 }
 
+void PlayerController::playTrackAt(const QVariantMap &item, qint64 ms)
+{
+    if (item.value(QStringLiteral("kind")) != QLatin1StringView("track"))
+        return;
+    const qint64 duration = item.value(QStringLiteral("durationMs")).toLongLong();
+    ms = qMax<qint64>(0, ms);
+    if (duration > 500)
+        ms = qMin(ms, duration - 500);
+    m_startAt = ms;
+    playTrack(item);
+}
+
 void PlayerController::playNext(const QVariantMap &item)
 {
     if (m_queue.isEmpty()) {
@@ -551,6 +563,7 @@ void PlayerController::setLoading(bool on)
 
 void PlayerController::startCurrent()
 {
+    const qint64 startAt = std::exchange(m_startAt, -1);
     ++m_generation;
     if (m_drm)
         m_drm->cancelPending();
@@ -568,9 +581,9 @@ void PlayerController::startCurrent()
     updateAudible();
 
     m_current = m_queue.value(queueIndex()).toMap();
-    m_position = 0;
+    m_position = startAt > 0 ? startAt : 0;
     m_positionClock.restart();
-    m_lastReported = 0;
+    m_lastReported = m_position;
     m_lastAdvance.invalidate();
     m_duration = m_current.value(QStringLiteral("durationMs")).toLongLong();
     m_waveform.clear();
@@ -580,7 +593,7 @@ void PlayerController::startCurrent()
     emit waveformChanged();
     emit playingChanged();
     setLoading(true);
-    resolveAndPlay(-1, false);
+    resolveAndPlay(startAt, false);
 }
 
 void PlayerController::withTrack(qint64 id, bool fresh, std::function<void(const QJsonObject &)> cb)
@@ -978,9 +991,8 @@ void PlayerController::reportPlay()
     if (m_reported || !m_api->ready())
         return;
     m_reported = true;
-    // keeps "Recently played" and the site's recommendations in step with what is played here
-    const QString urn = m_current.value(QStringLiteral("urn")).toString();
-    m_api->send("POST", QStringLiteral("/me/play-history"), {{QStringLiteral("track_urn"), urn}}, this);
+    // keeps "Recently played" and Listening history in step with what is played here
+    m_api->reportPlay(m_current);
 }
 
 static void pruneWaveforms()

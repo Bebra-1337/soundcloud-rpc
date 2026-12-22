@@ -5,12 +5,15 @@
 #include "api/Entities.h"
 #include "api/WebSession.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QJSEngine>
 #include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QSettings>
 #include <QTimer>
+#include <QUuid>
 #include <memory>
 
 SoundCloudApi *SoundCloudApi::s_instance = nullptr;
@@ -105,6 +108,132 @@ void SoundCloudApi::fetchMe()
     });
 }
 
+QString SoundCloudApi::anonymousId()
+{
+    if (!m_anonymousId.isEmpty())
+        return m_anonymousId;
+    QSettings settings;
+    m_anonymousId = settings.value(QStringLiteral("api/anonymousId")).toString();
+    if (m_anonymousId.isEmpty()) {
+        m_anonymousId = QUuid::createUuid().toString(QUuid::Id128).left(24);
+        settings.setValue(QStringLiteral("api/anonymousId"), m_anonymousId);
+    }
+    return m_anonymousId;
+}
+
+// Keep the cached Home in step with a play reported here, so a cached-first Home reload right after the
+// play already shows it instead of flashing the old Recently played order.
+static void rememberRecentPlay(const QVariantMap &track)
+{
+    const QJsonDocument cached = diskcache::read(QStringLiteral("api/home.json"));
+    if (!cached.isArray() || cached.array().isEmpty())
+        return;
+    const QString trackId = track.value(QStringLiteral("id")).toString();
+    if (trackId.isEmpty())
+        return;
+    QJsonArray shelves = cached.array();
+    for (qsizetype s = 0; s < shelves.size(); ++s) {
+        QJsonObject shelf = shelves.at(s).toObject();
+        if (shelf.value(QLatin1StringView("id")).toString() != QLatin1StringView("recent"))
+            continue;
+        QJsonArray items = shelf.value(QLatin1StringView("items")).toArray();
+        QJsonArray out;
+        out.append(QJsonObject::fromVariantMap(track));
+        for (const QJsonValue &value : std::as_const(items)) {
+            if (out.size() >= 24)
+                break;
+            const QJsonObject item = value.toObject();
+            if (item.value(QLatin1StringView("id")).toVariant().toString() == trackId)
+                continue;
+            out.append(value);
+        }
+        shelf.insert(QStringLiteral("items"), out);
+        shelves[s] = shelf;
+        diskcache::write(QStringLiteral("api/home.json"), QJsonDocument(shelves));
+        return;
+    }
+}
+
+void SoundCloudApi::reportPlay(const QVariantMap &track)
+{
+    if (!ready() || m_token.isEmpty())
+        return;
+    const qint64 id = track.value(QStringLiteral("id")).toLongLong();
+    if (!id)
+        return;
+    // The play event needs the fetched track (media transcodings, track_authorization, owner); the player has
+    // just resolved it, so it is in the cache.
+    const QJsonObject raw = cachedTrack(id);
+    if (raw.isEmpty())
+        return;
+    const QJsonObject owner = raw.value(QLatin1StringView("user")).toObject();
+    QString urn = raw.value(QLatin1StringView("urn")).toString();
+    if (urn.isEmpty())
+        urn = QStringLiteral("soundcloud:tracks:%1").arg(id);
+    QString ownerUrn = owner.value(QLatin1StringView("urn")).toString();
+    if (ownerUrn.isEmpty())
+        ownerUrn = QStringLiteral("soundcloud:users:%1").arg(owner.value(QLatin1StringView("id")).toInteger());
+    QJsonObject transcoding = sc::pickTranscoding(raw);
+    if (transcoding.isEmpty()) {
+        const QJsonArray all = raw.value(QLatin1StringView("media")).toObject()
+                                   .value(QLatin1StringView("transcodings")).toArray();
+        if (!all.isEmpty())
+            transcoding = all.first().toObject();
+    }
+    if (transcoding.isEmpty())
+        return;
+    const QJsonObject format = transcoding.value(QLatin1StringView("format")).toObject();
+    QString protocol = format.value(QLatin1StringView("protocol")).toString();
+    if (protocol.isEmpty())
+        protocol = transcoding.value(QLatin1StringView("protocol")).toString();
+    if (protocol.isEmpty())
+        protocol = QStringLiteral("hls");
+    qint64 length = transcoding.value(QLatin1StringView("duration")).toInteger();
+    if (length <= 0)
+        length = raw.value(QLatin1StringView("duration")).toInteger();
+
+    // The play-history endpoint accepts a bare POST but does nothing with it. The site first registers the
+    // play with its audio event (the event's anonymous id and client id are what the history insert keys on);
+    // that event is what actually makes the play appear in Recently played and Listening history.
+    const QJsonObject payload{
+        {QStringLiteral("anonymous_id"), anonymousId()},
+        {QStringLiteral("client_id"), 46941},
+        {QStringLiteral("ts"), QDateTime::currentMSecsSinceEpoch()},
+        {QStringLiteral("user"), QStringLiteral("soundcloud:users:%1").arg(userId())},
+        {QStringLiteral("track"), urn},
+        {QStringLiteral("track_owner"), ownerUrn},
+        {QStringLiteral("track_length"), length},
+        {QStringLiteral("track_authorization"), raw.value(QLatin1StringView("track_authorization")).toString()},
+        {QStringLiteral("player_type"), QStringLiteral("MaestroHLSMSE")},
+        {QStringLiteral("preset"), transcoding.value(QLatin1StringView("preset")).toString()},
+        {QStringLiteral("quality"), transcoding.value(QLatin1StringView("quality")).toString()},
+        {QStringLiteral("protocol"), protocol},
+        {QStringLiteral("app_state"), QStringLiteral("foreground")},
+        {QStringLiteral("action"), QStringLiteral("play")},
+        {QStringLiteral("trigger"), QStringLiteral("manual")},
+        {QStringLiteral("playhead_position"), 0},
+    };
+    const QJsonObject event{
+        {QStringLiteral("event"), QStringLiteral("audio")},
+        {QStringLiteral("version"), QStringLiteral("v1.27.47")},
+        {QStringLiteral("payload"), payload},
+    };
+    const QJsonObject body{
+        {QStringLiteral("events"), QJsonArray{event}},
+        {QStringLiteral("sent_at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {QStringLiteral("auth_token"), m_token},
+    };
+    send("POST", QStringLiteral("/me"), body, this,
+         [this, track, urn](const QJsonDocument &) {
+             send("POST", QStringLiteral("/me/play-history"),
+                  {{QStringLiteral("track_urn"), urn}}, this,
+                  [this, track](const QJsonDocument &) {
+                      rememberRecentPlay(track);
+                      emit playReported(track);
+                  });
+         });
+}
+
 void SoundCloudApi::verifyToken()
 {
     static QElapsedTimer lastCheck;
@@ -116,14 +245,20 @@ void SoundCloudApi::verifyToken()
 
 void SoundCloudApi::get(const QString &path, const QUrlQuery &query, QObject *context, Ok ok, Fail fail)
 {
-    dispatch({"GET", path, query, {}, context, std::move(ok), std::move(fail)});
+    dispatch({"GET", path, query, {}, {}, context, std::move(ok), std::move(fail)});
 }
 
 void SoundCloudApi::send(const QByteArray &verb, const QString &path, const QJsonObject &body, QObject *context,
                          Ok ok, Fail fail)
 {
     const QByteArray data = body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
-    dispatch({verb, path, {}, data, context, std::move(ok), std::move(fail)});
+    dispatch({verb, path, {}, data, "application/json", context, std::move(ok), std::move(fail)});
+}
+
+void SoundCloudApi::sendForm(const QByteArray &verb, const QString &path, const QUrlQuery &query,
+                             const QByteArray &body, QObject *context, Ok ok, Fail fail)
+{
+    dispatch({verb, path, query, body, "application/x-www-form-urlencoded", context, std::move(ok), std::move(fail)});
 }
 
 void SoundCloudApi::onClientId()
@@ -183,7 +318,8 @@ void SoundCloudApi::dispatch(Request r)
     if (!m_token.isEmpty())
         req.setRawHeader("Authorization", "OAuth " + m_token.toUtf8());
     if (!r.body.isEmpty())
-        req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/json"));
+        req.setHeader(QNetworkRequest::ContentTypeHeader,
+                      r.contentType.isEmpty() ? QByteArray("application/json") : r.contentType);
 
     QNetworkReply *reply = r.verb == "GET" ? m_nam->get(req) : m_nam->sendCustomRequest(req, r.verb, r.body);
     connect(reply, &QNetworkReply::finished, this, [this, reply, r]() mutable {
@@ -252,7 +388,7 @@ void SoundCloudApi::dispatch(Request r)
 void SoundCloudApi::sendViaWeb(Request r, const QUrl &url)
 {
     r.viaWeb = true;
-    m_web->send(r.verb, url, r.body, r.context, [r, url](int status, const QByteArray &body) {
+    m_web->send(r.verb, url, r.body, r.contentType, r.context, [r, url](int status, const QByteArray &body) {
         if (!r.context)
             return;
         if (status >= 200 && status < 300) {
@@ -437,7 +573,8 @@ void SoundCloudApi::loadHome(const QJSValue &callback)
             return;
         auto shelves = std::make_shared<QVariantList>();
         if (!st->recent.isEmpty())
-            shelves->append(QVariantMap{{QStringLiteral("title"), tr("Recently played")},
+            shelves->append(QVariantMap{{QStringLiteral("id"), QStringLiteral("recent")},
+                                        {QStringLiteral("title"), tr("Recently played")},
                                         {QStringLiteral("items"), st->recent}});
         *shelves += st->selections;
         // all shelves' items in one list, so their covers resolve in one batch
@@ -560,6 +697,62 @@ void SoundCloudApi::resolve(const QString &url, const QJSValue &callback)
     get(QStringLiteral("/resolve"), q, this, [this, callback](const QJsonDocument &doc) {
         this->callback(callback, sc::item(doc.object()));
     }, [this, callback](int, const QString &err) { this->callback(callback, {}, err); });
+}
+
+void SoundCloudApi::loadComments(const QVariant &trackId, int offset, const QJSValue &callback)
+{
+    const qint64 id = trackId.toLongLong();
+    if (!id) {
+        this->callback(callback, {}, QStringLiteral("no track id"));
+        return;
+    }
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("threaded"), QStringLiteral("1"));
+    q.addQueryItem(QStringLiteral("limit"), QStringLiteral("50"));
+    if (offset > 0)
+        q.addQueryItem(QStringLiteral("offset"), QString::number(offset));
+    get(QStringLiteral("/tracks/%1/comments").arg(id), q, this, [this, callback, offset](const QJsonDocument &doc) {
+        QVariantList items;
+        for (const QJsonValue &v : doc.object().value(QLatin1StringView("collection")).toArray())
+            items.append(sc::commentItem(v.toObject()));
+        int next = -1;
+        const QString href = doc.object().value(QLatin1StringView("next_href")).toString();
+        if (!href.isEmpty() && !items.isEmpty()) {
+            const QUrlQuery nextQuery{QUrl(href)};
+            bool ok = false;
+            const int nextOffset = nextQuery.queryItemValue(QStringLiteral("offset")).toInt(&ok);
+            if (ok && nextOffset > offset)
+                next = nextOffset;
+        }
+        this->callback(callback, QVariantMap{{QStringLiteral("items"), items}, {QStringLiteral("nextOffset"), next}});
+    }, [this, callback](int, const QString &err) { this->callback(callback, {}, err); });
+}
+
+void SoundCloudApi::postComment(const QVariant &trackId, const QString &body, int timestamp, const QJSValue &callback)
+{
+    const qint64 id = trackId.toLongLong();
+    if (!id) {
+        this->callback(callback, {}, QStringLiteral("no track id"));
+        return;
+    }
+    if (!signedIn()) {
+        const QString err = tr("not signed in");
+        emit error(tr("Could not post the comment (%1)").arg(err));
+        this->callback(callback, {}, err);
+        return;
+    }
+    // soundcloud.com's own comment model sends body and timestamp as a form-urlencoded body, not as JSON.
+    QUrlQuery form;
+    form.addQueryItem(QStringLiteral("body"), body);
+    form.addQueryItem(QStringLiteral("timestamp"), QString::number(qMax(0, timestamp)));
+    sendForm("POST", QStringLiteral("/tracks/%1/comments").arg(id), {}, form.toString(QUrl::FullyEncoded).toUtf8(), this,
+             [this, callback](const QJsonDocument &doc) {
+                 this->callback(callback, sc::commentItem(doc.object()));
+             },
+             [this, callback](int, const QString &err) {
+                 emit error(tr("Could not post the comment (%1)").arg(err));
+                 this->callback(callback, {}, err);
+             });
 }
 
 void SoundCloudApi::fetchLikedIds()

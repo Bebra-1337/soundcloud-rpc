@@ -18,9 +18,14 @@ Item {
     // Lists made elsewhere (likes from the phone, history from the site) change behind our back: a section
     // shown again after a while reloads, and the refresh button reloads it right away.
     readonly property int staleAfterMs: 2 * 60 * 1000
+    readonly property int historyStaleMs: 15 * 1000
 
-    function refresh(list, force) {
-        if (!list || !list.listModel || !(force || list.listModel.isStale(staleAfterMs)))
+    function refresh(list, force, maxAge) {
+        if (!list || !list.listModel)
+            return
+        const age = maxAge !== undefined ? maxAge
+                                         : (list.sectionKey === "history" ? historyStaleMs : staleAfterMs)
+        if (!(force || list.listModel.isStale(age)))
             return
         list.listModel.refresh()
         if (list.sectionKey === "likes")
@@ -30,7 +35,43 @@ Item {
         const loader = sectionRepeater.itemAt(root.sections.findIndex(s => s.key === root.section))
         return loader ? loader.item : null
     }
+    function historyList() {
+        const loader = sectionRepeater.itemAt(root.sections.findIndex(s => s.key === "history"))
+        return loader ? loader.item : null
+    }
+    // Another device (or the website) played something: refresh Listening history even when another tab is up.
+    // A list scrolled away from the top is left alone so a background sync never yanks it back to the start.
+    function syncHistory(force) {
+        const list = historyList()
+        if (!list || !list.listModel)
+            return
+        if (list.visible && list.contentY > 1)
+            return
+        if (force || list.listModel.isStale(historyStaleMs))
+            refresh(list, true)
+    }
+    function notePlayed(track) {
+        if (!track || track.kind !== "track")
+            return
+        const list = historyList()
+        if (list && list.listModel)
+            list.listModel.prependPlay(track)
+    }
     onVisibleChanged: if (visible) refresh(currentList(), false)
+    Connections {
+        target: Api
+        function onPlayReported(track) { root.notePlayed(track) }
+    }
+    Connections {
+        target: App
+        function onWindowActivated() { root.syncHistory(true) }
+    }
+    Timer {
+        interval: 30 * 1000
+        repeat: true
+        running: root.visible && Api.ready && App.windowActive
+        onTriggered: root.syncHistory(false)
+    }
 
     PageHeader {
         id: header
@@ -44,6 +85,7 @@ Item {
         id: chips
         anchors.top: header.bottom
         x: Style.gutter
+        width: parent.width - 2 * Style.gutter
         chips: root.sections
         current: root.section
         onPicked: (key) => root.section = key
@@ -69,7 +111,7 @@ Item {
                     if (!StackLayout.isCurrentItem)
                         return
                     if (active)
-                        root.refresh(item, false)
+                        root.refresh(item, item.sectionKey === "history")
                     else
                         active = true
                 }

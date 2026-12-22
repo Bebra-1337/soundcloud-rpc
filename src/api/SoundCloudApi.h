@@ -73,12 +73,22 @@ public:
     Q_INVOKABLE void loadPlaylist(const QVariant &idOrUrn, const QJSValue &callback);  // {info, items}
     Q_INVOKABLE void loadUser(const QVariant &id, const QJSValue &callback);
     Q_INVOKABLE void resolve(const QString &url, const QJSValue &callback);  // an item map
+    // Comments: callback(result, error). loadComments returns {items: [...], nextOffset: -1|offset}; postComment
+    // sends a form-urlencoded body and returns the created comment. Replies are plain comments prefixed with
+    // "@<permalink>: " and timed at the parent comment (there is no parent id in the API).
+    Q_INVOKABLE void loadComments(const QVariant &trackId, int offset, const QJSValue &callback);
+    Q_INVOKABLE void postComment(const QVariant &trackId, const QString &body, int timestamp, const QJSValue &callback);
 
     int likesRevision() const { return m_likesRevision; }
     Q_INVOKABLE bool isLiked(const QVariant &trackId) const;
     Q_INVOKABLE void setLiked(const QVariant &trackId, bool liked);
     // likes made elsewhere (the phone, the site) only show up after this
     Q_INVOKABLE void refreshLikedIds();
+
+    // Records a play in the account's listening history and on Home's Recently played shelf. The API only
+    // accepts the play-history insert after a matching play event, so this sends that event first; it emits
+    // playReported() once both requests succeeded.
+    void reportPlay(const QVariantMap &track);
 
     void fetchMe();
 
@@ -91,6 +101,8 @@ signals:
     // the token was rejected (expired or revoked): sign in again
     void authRejected(const QString &token);
     void error(const QString &message);
+    // a play from this client reached the account's history (Home and Library can update without reloading)
+    void playReported(const QVariantMap &track);
 
 private:
     struct Request {
@@ -98,6 +110,7 @@ private:
         QString path;
         QUrlQuery query;
         QByteArray body;
+        QByteArray contentType;
         QPointer<QObject> context;
         Ok ok;
         Fail fail;
@@ -107,12 +120,15 @@ private:
 
     void dispatch(Request r);
     void sendViaWeb(Request r, const QUrl &url);
+    void sendForm(const QByteArray &verb, const QString &path, const QUrlQuery &query, const QByteArray &body,
+                  QObject *context, Ok ok = {}, Fail fail = {});
     void onClientId();
     void fetchLikedIds();
     void verifyToken();
     void callback(const QJSValue &cb, const QVariant &result, const QString &error = {});
     void restoreAccount();
     void saveLikedIds();
+    QString anonymousId();
     // playlist and user pages opened again within a few minutes are not loaded again
     bool fromMemo(const QString &key, const QJSValue &callback);
     void memoize(const QString &key, const QVariant &result);
@@ -123,6 +139,7 @@ private:
     WebSession *m_web;
     bool m_writesViaWeb = false;  // DataDome refused a write: send writes from the browser page
     QString m_token;
+    QString m_anonymousId;
     QVariantMap m_me;
     bool m_meFresh = false;  // m_me came from /me in this session, not from the disk cache
     QList<Request> m_waiting;  // queued until a client_id is known

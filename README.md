@@ -9,6 +9,8 @@ A native desktop client for **SoundCloud** (C++ / Qt Quick) with Discord Rich Pr
 ## ✨ Features
 
 - 🎵 **Native player**: Home (recently played + SoundCloud's selections), Feed, Library (likes, playlists & albums, history, following), Search (or paste a soundcloud.com link), playlist/album and artist pages, a play queue with shuffle/repeat and autoplay of related tracks, likes, and a SoundCloud-style waveform seek bar. No embedded website: pages are Qt Quick, audio is played by QtMultimedia (FFmpeg).
+- 🔄 **Play history sync**: every track started here is reported to the account's SoundCloud play history (the API's play event plus the history insert), so it also shows up on the website and the phone. Home's Recently played and Library's History update immediately, refresh when the window is focused or shown, and poll while the window is active (60 s for Home, 30 s for History) to pick up plays made on another device.
+- 💬 **Comments**: read a track's comments with replies grouped under their parent, post new ones (timed at the current playback position), reply with the website's `@mention` format, and click a comment's `at m:ss` to play the track from that point. Open them from the comment button in the Now Playing column or a track's right-click menu.
 - 🔐 **Your own account**: signing in happens once on soundcloud.com's own sign-in page in a small window; the session token is then kept in `~/.config/soundcloud_rpc/token` (mode 0600). *Sign Out* is in the tray menu.
 - 🎧 **Discord Rich Presence**: track title, artist, artwork, exact elapsed/remaining time and a "Listen on SoundCloud" button.
 - 🎛️ **MPRIS D-Bus**: media keys, playerctl and desktop widgets (Waybar, Noctalia, KDE Plasma, GNOME), including seeking, volume, shuffle and loop.

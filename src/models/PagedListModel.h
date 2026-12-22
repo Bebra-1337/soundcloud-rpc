@@ -60,6 +60,8 @@ public:
     Q_INVOKABLE bool isStale(int ms) const;
     // local edits, e.g. a like/unlike made here, so the list doesn't need a reload
     Q_INVOKABLE void prepend(const QVariantMap &item);
+    // a new play at the top of Listening history: unlike prepend(), repeated plays stay as separate rows
+    Q_INVOKABLE void prependPlay(const QVariantMap &item);
     Q_INVOKABLE void removeById(const QVariant &id);
 
 signals:
